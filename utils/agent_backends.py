@@ -75,6 +75,15 @@ _semaphore_lock = threading.Lock()
 _VECTOR_REGISTRY: Dict[str, List[str]] = {}
 
 
+def register_vector_artifacts(image_bytes: bytes, paths: List[str]) -> None:
+    """Associate vector source/PDF files with an image payload for PlottingAgent."""
+    existing = [p for p in paths if p and os.path.exists(p)]
+    if not existing:
+        return
+    with _counter_lock:
+        _VECTOR_REGISTRY[hashlib.sha1(image_bytes).hexdigest()] = existing
+
+
 def vector_artifacts_for(base64_png: Optional[str]) -> List[str]:
     """Vector source/PDF files produced together with a generated PNG."""
     if not base64_png:

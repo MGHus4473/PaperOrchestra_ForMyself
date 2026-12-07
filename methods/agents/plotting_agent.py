@@ -265,12 +265,17 @@ class PlottingAgent:
                         print(f"Saved {img_path}")
                         res["image_path"] = f"figures/{fig_id_clean}.jpg"
                         # Fork addition: keep the vector source/PDF drawn by agent backends.
+                        vec_paths = []
                         for src in vector_artifacts_for(res["base64_img"]):
                             ext = os.path.splitext(src)[1].lower()
                             dst_name = f"{fig_id_clean}{'' if ext == '.pdf' else '_src'}{ext}"
                             shutil.copy(src, os.path.join(figures_dir, dst_name))
+                            rel = f"figures/{dst_name}"
+                            vec_paths.append(rel)
                             if ext == ".pdf":
-                                res["vector_pdf_path"] = f"figures/{dst_name}"
+                                res["vector_pdf_path"] = rel
+                        if vec_paths:
+                            res["vector_artifacts"] = vec_paths
                     except Exception as e:
                         print(f"Failed to save image {fig_id_clean}: {e}")
 

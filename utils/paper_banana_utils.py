@@ -292,34 +292,105 @@ Provide your response strictly in the following JSON format.
 
 def execute_plot_code_worker(code_text: str) -> str:
     """
-    Independent plot code execution worker:
+    Independent plot code execution worker (fork: runs in an isolated subprocess
+    so concurrent PlottingAgent threads never share matplotlib global state):
     1. Extract code
-    2. Execute plotting
-    3. Return JPEG as Base64 string
+    2. Execute plotting in a subprocess (timeout 90s)
+    3. Return JPEG as Base64 string and register vector PDF/source if produced
     """
+    import shutil
+    import subprocess
+    import sys
+    import tempfile
+
     match = re.search(r"```python(.*?)```", code_text, re.DOTALL)
     code_clean = match.group(1).strip() if match else code_text.strip()
 
-    plt.switch_backend("Agg")
-    plt.close("all")
-    plt.rcdefaults()
+    tmp_dir = tempfile.mkdtemp(prefix="po_plot_")
+    user_py = os.path.join(tmp_dir, "plot_code.py")
+    runner_py = os.path.join(tmp_dir, "_runner.py")
+    out_jpg = os.path.join(tmp_dir, "_out.jpg")
+    out_pdf = os.path.join(tmp_dir, "_out.pdf")
 
+    with open(user_py, "w", encoding="utf-8") as fh:
+        fh.write(code_clean + "\n")
+
+    runner_src = (
+        "import os, sys, matplotlib\n"
+        "matplotlib.use('Agg')\n"
+        "import matplotlib.pyplot as plt\n"
+        "plt.show = lambda *a, **k: None\n"
+        "with open('plot_code.py', 'r', encoding='utf-8') as fh:\n"
+        "    src = fh.read()\n"
+        "exec(compile(src, 'plot_code.py', 'exec'), {'__name__': '__main__'})\n"
+        "if plt.get_fignums():\n"
+        "    plt.savefig('_out.jpg', format='jpeg', bbox_inches='tight', dpi=300)\n"
+        "    try:\n"
+        "        plt.savefig('_out.pdf', format='pdf', bbox_inches='tight')\n"
+        "    except Exception:\n"
+        "        pass\n"
+        "    plt.close('all')\n"
+    )
+    with open(runner_py, "w", encoding="utf-8") as fh:
+        fh.write(runner_src)
+
+    env = dict(os.environ)
+    env["MPLBACKEND"] = "Agg"
+    env["PYTHONUTF8"] = "1"
     try:
-        exec_globals = {}
-        exec(code_clean, exec_globals)
-        if plt.get_fignums():
-            buf = io.BytesIO()
-            plt.savefig(buf, format="jpeg", bbox_inches="tight", dpi=300)
-            plt.close("all")
-
-            buf.seek(0)
-            img_bytes = buf.read()
-            return base64.b64encode(img_bytes).decode("utf-8")
-        else:
+        proc = subprocess.run(
+            [sys.executable, runner_py],
+            cwd=tmp_dir,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=90,
+            env=env,
+        )
+        if proc.returncode != 0:
+            err = (proc.stderr or proc.stdout or "").strip()
+            print(f"Error executing plot code (rc={proc.returncode}): {err[-500:]}")
+            shutil.rmtree(tmp_dir, ignore_errors=True)
             return None
 
+        img_path = out_jpg if os.path.exists(out_jpg) else None
+        if img_path is None:
+            for fn in sorted(os.listdir(tmp_dir)):
+                if fn.lower().endswith((".jpg", ".jpeg", ".png")):
+                    img_path = os.path.join(tmp_dir, fn)
+                    break
+        if img_path is None:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            return None
+
+        with open(img_path, "rb") as fh:
+            img_bytes = fh.read()
+
+        # Keep vector PDF + Python source for PlottingAgent to copy into figures/.
+        try:
+            from utils.agent_backends import register_vector_artifacts
+
+            artifacts = [user_py]
+            if os.path.exists(out_pdf):
+                artifacts.append(out_pdf)
+            else:
+                for fn in sorted(os.listdir(tmp_dir)):
+                    if fn.lower().endswith(".pdf"):
+                        artifacts.append(os.path.join(tmp_dir, fn))
+                        break
+            register_vector_artifacts(img_bytes, artifacts)
+        except Exception:
+            pass
+
+        return base64.b64encode(img_bytes).decode("utf-8")
+    except subprocess.TimeoutExpired:
+        print("Error executing plot code: timed out after 90s")
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        return None
     except Exception as e:
         print(f"Error executing plot code: {e}")
+        shutil.rmtree(tmp_dir, ignore_errors=True)
         return None
 
 

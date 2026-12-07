@@ -169,8 +169,18 @@ def write_single_paper(
                         figures_info.append(
                             {"name": clean_name, "caption": plot_obj.get("caption", "")}
                         )
+                    # Fork addition: copy any companion vector PDF / source files.
+                    vec_list = list(plot_obj.get("vector_artifacts", []))
+                    if plot_obj.get("vector_pdf_path") and plot_obj["vector_pdf_path"] not in vec_list:
+                        vec_list.append(plot_obj["vector_pdf_path"])
+                    for vec_rel in vec_list:
+                        src_vec = osp.join(base_dir, vec_rel)
+                        dst_vec = osp.join(latex_writeup_dir, vec_rel)
+                        if osp.exists(src_vec):
+                            os.makedirs(osp.dirname(dst_vec), exist_ok=True)
+                            shutil.copy(src_vec, dst_vec)
 
-            with open(osp.join(figures_dir, "info.json"), "w") as f:
+            with open(osp.join(figures_dir, "info.json"), "w", encoding="utf-8") as f:
                 json.dump(figures_info, f, indent=4)
 
             # Copy literature agent outputs
@@ -237,7 +247,7 @@ def write_single_paper(
             time_log["ContentRefinementAgent"] = time.time() - _t3
             time_log["Total_Time_Span"] = time.time() - time_log["Start_Time_Absolute"]
 
-            with open(osp.join(base_dir, "time_breakdown.json"), "w") as f:
+            with open(osp.join(base_dir, "time_breakdown.json"), "w", encoding="utf-8") as f:
                 json.dump(time_log, f, indent=4)
 
             assert osp.exists(

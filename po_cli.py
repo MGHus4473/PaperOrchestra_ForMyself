@@ -479,6 +479,13 @@ def build_parser(config: dict) -> argparse.ArgumentParser:
 
 
 def main():
+    os.environ.setdefault("PYTHONUTF8", "1")
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
     config = _load_config()
     parser = build_parser(config)
     args, passthrough = parser.parse_known_args()

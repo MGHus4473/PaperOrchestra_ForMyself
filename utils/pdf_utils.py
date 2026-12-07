@@ -87,7 +87,7 @@ def parse_sections(json_data, output_folder=""):
         else:
             section_results[-1]["content"] += content
 
-    with open(output_path, "w") as f:
+    with open(output_path, "w", encoding="utf-8") as f:  # fork: explicit UTF-8 for Windows
         json.dump(section_results, f, indent=4)
         print(f"Dumped paper sections to {output_path}.")
 
@@ -194,6 +194,8 @@ def compile_latex(cwd, pdf_file, texfile_name="template", timeout=30):
                 cwd=cwd,
                 capture_output=True,  # Captures stdout/stderr silently
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=timeout,
                 env=env,
             )

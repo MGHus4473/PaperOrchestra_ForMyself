@@ -122,6 +122,43 @@ def test_flatten_contents_saves_attachments():
         shutil.rmtree(tmp)
 
 
+def test_utf8_markdown_and_parallel_plot_worker():
+    import concurrent.futures
+    from utils.agent_backends import vector_artifacts_for
+    from utils.common_utils import load_md_file
+    from utils.paper_banana_utils import execute_plot_code_worker
+
+    tmp = tempfile.mkdtemp()
+    try:
+        md = os.path.join(tmp, "utf8.md")
+        sample = "误差 1.2 ± 0.3 × 10⁻⁴ — 中文测试\n"
+        with open(md, "w", encoding="utf-8") as fh:
+            fh.write(sample)
+        assert load_md_file(md) == sample
+
+        def make_plot(i):
+            code = (
+                "```python\n"
+                "import matplotlib.pyplot as plt\n"
+                f"plt.figure(figsize=(3, 2))\n"
+                f"plt.plot([1, 2, 3], [{i}, {i+1}, {i+2}])\n"
+                f"plt.title('Series {i}')\n"
+                "plt.show()\n"
+                "```"
+            )
+            return execute_plot_code_worker(code)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+            results = list(ex.map(make_plot, range(4)))
+        assert all(r and len(r) > 500 for r in results)
+        for r in results:
+            arts = vector_artifacts_for(r)
+            exts = {os.path.splitext(p)[1].lower() for p in arts}
+            assert ".pdf" in exts and ".py" in exts, arts
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

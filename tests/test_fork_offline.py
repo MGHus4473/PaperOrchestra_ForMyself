@@ -159,6 +159,14 @@ def test_utf8_markdown_and_parallel_plot_worker():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_openalex_abstract_reconstruction():
+    from utils.scholar_utils import _reconstruct_abstract
+
+    inv = {"Depth": [0], "from": [1], "focus": [2, 5], "uses": [3], "a": [4], "stack.": [6]}
+    assert _reconstruct_abstract(inv) == "Depth from focus uses a focus stack."
+    assert _reconstruct_abstract(None) == ""
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

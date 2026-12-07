@@ -35,6 +35,7 @@ from typing import List, Dict
 from methods.prompts.section_writing_agent import section_writing_agent_prompt
 from utils.gemini_utils import parse_gemini_latex_results
 from utils.llm_backend_utils import call_llm_with_images
+from utils.style_reference import get_style_reference_block  # fork addition
 
 import json
 from typing import List, Dict
@@ -54,7 +55,7 @@ class SectionWritingAgent:
     ):
 
         self.model_name = model_name
-        self.system_prompt = section_writing_agent_prompt
+        self.system_prompt = section_writing_agent_prompt + get_style_reference_block()
 
         self.outline_path = outline_path
         self.template_path = template_path

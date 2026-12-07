@@ -26,6 +26,7 @@ from utils.gemini_utils import (
 )
 
 from autoraters.agent_review import perform_review_agentreview
+from utils.style_reference import get_style_reference_block  # fork addition
 
 from methods.prompts.content_refinement_agent import (
     content_refinement_agent_system_prompt,
@@ -48,7 +49,9 @@ class ContentRefinementAgent:
         """
         self.model_name = model_name
         self.max_reflections = max_reflections
-        self.system_prompt = content_refinement_agent_system_prompt
+        self.system_prompt = (
+            content_refinement_agent_system_prompt + get_style_reference_block()
+        )
         self.work_dir = work_dir
 
         os.makedirs(self.work_dir, exist_ok=True)

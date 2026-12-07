@@ -1,0 +1,11 @@
+PaperOrchestra_ForMyself
+Copyright 2026 MGHus4473
+
+This product is a modified version of PaperOrchestra
+(https://github.com/google-research/paper-orchestra),
+Copyright 2026 Google LLC, licensed under the Apache License, Version 2.0.
+
+Modifications: optional agent backends (CodexHost / Codex CLI), optional Zotero
+writing-style and vector-figure references, vector diagram output, and the
+paper-orchestra command line interface. See README_ForMyself.md for the list of
+added and modified files. This fork is not endorsed by Google.

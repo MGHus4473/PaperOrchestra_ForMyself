@@ -11,6 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+# Modified by the PaperOrchestra_ForMyself fork: PaperBanana dir via PO_PAPERBANANA_DIR; optional Zotero vector-figure references complement the PaperBanana pool.
 
 import base64
 import io
@@ -29,7 +30,7 @@ from utils.gemini_utils import (
 )
 
 cur_dir = os.path.dirname(os.path.realpath(__file__))
-PB_DIR = os.path.join(cur_dir, "../../PaperBanana")
+PB_DIR = os.getenv("PO_PAPERBANANA_DIR") or os.path.join(cur_dir, "../../PaperBanana")
 
 # ==========================================
 # PROMPTS
@@ -331,7 +332,7 @@ def identity_parse(response: str):
 # ==========================================
 
 
-def retrieve_few_shot_examples(
+def _retrieve_paperbanana_examples(
     task_name: str,
     raw_content: str,
     description: str,
@@ -488,6 +489,12 @@ def predict_figure_content(
 
     for idx, item in enumerate(examples):
         user_prompt += f"Example {idx+1}:\n"
+        if item.get("source") == "zotero":
+            user_prompt += (
+                "(Vector figure from a paper in the author's own Zotero library. "
+                "Learn its vector drawing conventions: line weights, shapes, arrows, "
+                "layout, typography and colour restraint. Do not copy its content.)\n"
+            )
 
         item_content = item["content"]
         if isinstance(item_content, (dict, list)):
@@ -679,3 +686,91 @@ def generate_figure_visuals(
                 "system_instruction": DIAGRAM_VISUALIZER_AGENT_SYSTEM_PROMPT
             },
         )
+
+
+# ---------------------------------------------------------------------------
+# PaperOrchestra_ForMyself: PaperBanana examples + optional Zotero vector figures
+# ---------------------------------------------------------------------------
+
+
+def _select_examples_with_llm(
+    pool: List[Dict],
+    task_name: str,
+    raw_content: str,
+    description: str,
+    model_name: str,
+    k: int,
+) -> List[Dict]:
+    """Pick the k most useful examples from a pool with the upstream retriever prompt."""
+    if len(pool) <= k:
+        return pool
+    system_prompt = (
+        PLOT_RETRIEVER_AGENT_SYSTEM_PROMPT
+        if task_name == "plot"
+        else DIAGRAM_RETRIEVER_AGENT_SYSTEM_PROMPT
+    )
+    user_prompt = (
+        f"**Target Input**\n- Intent/Caption: {description}\n- Context: {raw_content[:6000]}\n\n"
+        "**Candidate Pool**\n"
+    )
+    for item in pool[:200]:
+        user_prompt += (
+            f"- ID: {item['id']}\n  Caption: {item.get('caption', '')[:300]}\n"
+            f"  Context: {str(item.get('content', ''))[:400]}\n"
+        )
+    user_prompt += (
+        f"\nSelect the Top {k} candidates (not 10). Return JSON: "
+        '{"selected_ids": ["id1", "id2"]}'
+    )
+    try:
+        response_dict = call_gemini_with_contents(
+            contents=[
+                types.Part.from_text(text=system_prompt),
+                types.Part.from_text(text=user_prompt),
+            ],
+            model_name=model_name,
+            result_parsing_func=identity_parse,
+        )
+        parsed = json_repair.loads(response_dict["parsed_response"].strip())
+        ids = []
+        if isinstance(parsed, dict):
+            for value in parsed.values():
+                if isinstance(value, list):
+                    ids = value
+                    break
+        by_id = {item["id"]: item for item in pool}
+        picked = [by_id[i] for i in ids if i in by_id][:k]
+        return picked or pool[:k]
+    except Exception as e:
+        print(f"Warning: Zotero figure retrieval failed ({e}); using the first {k}.")
+        return pool[:k]
+
+
+def retrieve_few_shot_examples(
+    task_name: str,
+    raw_content: str,
+    description: str,
+    model_name: str = "gemini-3.1-pro-preview",
+) -> List[Dict]:
+    """PaperBanana examples (when installed) plus optional Zotero vector figures."""
+    examples = _retrieve_paperbanana_examples(
+        task_name=task_name,
+        raw_content=raw_content,
+        description=description,
+        model_name=model_name,
+    )
+    try:
+        from utils.zotero_figures import load_pool
+
+        pool = load_pool(task_name)
+    except Exception as e:
+        print(f"Warning: cannot load Zotero figure pool: {e}")
+        pool = []
+    if pool:
+        k = int(os.getenv("PO_ZOTERO_FIGURE_K", "3"))
+        extra = _select_examples_with_llm(
+            pool, task_name, raw_content, description, model_name, k
+        )
+        print(f"[{task_name}] + {len(extra)} Zotero vector-figure reference(s)")
+        examples = list(examples) + extra
+    return examples

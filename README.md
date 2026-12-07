@@ -1,3 +1,5 @@
+> **PaperOrchestra_ForMyself fork:** key-free agent backends (CodexHost / Codex CLI), optional Zotero writing-style and vector-figure references, and a `paper-orchestra` CLI. See [README_ForMyself.md](README_ForMyself.md). The original README follows.
+
 # <div align="center">🎻 PaperOrchestra: A Multi-Agent Framework for Automated AI Research Paper Writing</div>
 <div align="center">Yiwen Song<sup>1</sup>, Yale Song<sup>1</sup>, Tomas Pfister<sup>1</sup>, and Jinsung Yoon<sup>1</sup></div>
 <div align="center"><sup>1</sup>Google Cloud AI Research</div>

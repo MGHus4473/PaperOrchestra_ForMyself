@@ -27,6 +27,7 @@ from methods.prompts.literature_review_agent import (
 )
 from utils.gemini_utils import call_gemini_with_contents, parse_gemini_latex_results
 from utils.scholar_utils import s2_title_search
+from utils.style_reference import get_style_reference_block  # fork addition
 
 
 class CandidatePaper(BaseModel):
@@ -493,7 +494,7 @@ class HybridLiteratureAgent:
             paper_count=len(papers),
             min_cite_paper_count=int(len(papers) * 0.9),
             cutoff_date=cutoff_date,
-        )
+        ) + get_style_reference_block()
 
         user_prompt = "Generate the LaTeX for Introduction and Related Work sections."
         response_dict = call_gemini_with_contents(

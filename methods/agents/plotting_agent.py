@@ -16,8 +16,10 @@ import os
 import json
 import base64
 import concurrent.futures
+import shutil
 
 from utils.common_utils import load_md_file
+from utils.agent_backends import vector_artifacts_for  # fork addition
 from utils.paper_banana_utils import (
     retrieve_few_shot_examples,
     predict_figure_content,
@@ -262,6 +264,13 @@ class PlottingAgent:
                             fh.write(base64.b64decode(res["base64_img"]))
                         print(f"Saved {img_path}")
                         res["image_path"] = f"figures/{fig_id_clean}.jpg"
+                        # Fork addition: keep the vector source/PDF drawn by agent backends.
+                        for src in vector_artifacts_for(res["base64_img"]):
+                            ext = os.path.splitext(src)[1].lower()
+                            dst_name = f"{fig_id_clean}{'' if ext == '.pdf' else '_src'}{ext}"
+                            shutil.copy(src, os.path.join(figures_dir, dst_name))
+                            if ext == ".pdf":
+                                res["vector_pdf_path"] = f"figures/{dst_name}"
                     except Exception as e:
                         print(f"Failed to save image {fig_id_clean}: {e}")
 

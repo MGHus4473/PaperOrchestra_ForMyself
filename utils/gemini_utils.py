@@ -11,6 +11,8 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+# Modified by the PaperOrchestra_ForMyself fork: optional agent backends
+# (codexhost:<harness>, cli:codex) that need no LLM API key.
 
 import re
 import json
@@ -27,6 +29,15 @@ import threading
 import dotenv
 
 from utils.common_utils import get_image_mime_type
+from utils.agent_backends import (
+    caller_label,
+    contents_have_images,
+    generate_image as agent_generate_image,
+    generate_text as agent_generate_text,
+    is_agent_backend,
+    resolve_image_model,
+    resolve_model,
+)
 
 dot_file = os.path.join(os.path.dirname(__file__), "../.env")
 dotenv.load_dotenv(dot_file)
@@ -173,19 +184,38 @@ def call_gemini_with_contents(
     raw_response = None
     parsed_response = None
 
-    genai_client = get_genai_client()
+    model_name = resolve_model(model_name, has_images=contents_have_images(contents))
+    use_agent = is_agent_backend(model_name)
+    if use_agent:
+        max_retries = min(max_retries, int(os.getenv("PO_AGENT_MAX_RETRIES", "3")))
+    label = caller_label() if use_agent else ""
+    genai_client = None if use_agent else get_genai_client()
     for attempt in range(max_retries):
         try:
-            response = genai_client.models.generate_content(
-                model=model_name,
-                contents=contents,
-                config=types.GenerateContentConfig(**generation_configs),
-            )
+            if use_agent:
+                raw_response = agent_generate_text(
+                    model_name=model_name,
+                    contents=contents,
+                    generation_configs=generation_configs,
+                    label=label,
+                )
+            else:
+                response = genai_client.models.generate_content(
+                    model=model_name,
+                    contents=contents,
+                    config=types.GenerateContentConfig(**generation_configs),
+                )
 
-            if not response or not hasattr(response, "text") or response.text is None:
-                raise ValueError("Incomplete response from Gemini API or empty text")
+                if (
+                    not response
+                    or not hasattr(response, "text")
+                    or response.text is None
+                ):
+                    raise ValueError(
+                        "Incomplete response from Gemini API or empty text"
+                    )
 
-            raw_response = response.text
+                raw_response = response.text
             parsed_response = result_parsing_func(raw_response)
 
             if check_parsed_response_not_none:
@@ -296,6 +326,16 @@ def generate_image_with_gemini(
     """
     if generation_configs is None:
         generation_configs = {}
+
+    model_name = resolve_image_model(model_name)
+    if is_agent_backend(model_name):
+        return agent_generate_image(
+            model_name=model_name,
+            prompt=prompt,
+            aspect_ratio=aspect_ratio,
+            system_instruction=generation_configs.get("system_instruction"),
+            save_path=save_path,
+        )
 
     genai_client = get_genai_client()
     for attempt in range(max_retries):

@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "paper-orchestra-formyself"
+version = "0.1.0"
+description = "PaperOrchestra (google-research) with key-free agent backends (CodexHost / Codex CLI) and optional Zotero style and vector-figure references."
+readme = "README_ForMyself.md"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+dependencies = [
+    "google-genai",
+    "joblib",
+    "json_repair",
+    "matplotlib",
+    "numpy",
+    "openai",
+    "opencv-python",
+    "pydantic",
+    "PyMuPDF",
+    "pymupdf4llm",
+    "pyOpenSSL",
+    "pypdf",
+    "python-dotenv",
+    "requests",
+    "rich",
+    "thefuzz",
+    "tqdm",
+]
+
+[project.optional-dependencies]
+frontend = ["streamlit"]
+
+[project.scripts]
+paper-orchestra = "po_cli:main"
+
+[tool.setuptools]
+# Flat upstream layout: only the entry modules are declared; po_cli puts the
+# repository root on sys.path so utils/, methods/ and autoraters/ resolve.
+py-modules = ["po_cli", "paper_writing_cli"]
+packages = []

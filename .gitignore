@@ -5,3 +5,11 @@
 datasets/*
 paper_output*
 *.zip
+# PaperOrchestra_ForMyself
+.venv/
+.po_scratch/
+_agent_io/
+*.egg-info/
+build/
+__pycache__/
+

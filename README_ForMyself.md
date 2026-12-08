@@ -71,6 +71,7 @@ and `academic-paper-polish` skills.
 | Option | Meaning |
 | --- | --- |
 | `--backend` | Default for all roles (default `codexhost:antigravity`, or `$PO_DEFAULT_BACKEND`). |
+| `--fast-backend` | Lighter/faster backend for auxiliary text steps (literature search discovery, few-shot example selection, citation parsing), e.g. `codexhost:codex?thinking=low`. Never overrides image calls. |
 | `--writer-backend`, `--reviewer-backend`, `--plotting-backend` | Per-role overrides. |
 | `--image-backend` | Draws diagrams; needs a tool-using agent (default `codexhost:codex`). |
 | `--vision-backend` | Used for calls that carry images, if the main harness cannot view images. |
@@ -117,7 +118,10 @@ best for early drafts; for papers that already contain manual edits prefer targe
 - PaperBanana references are optional. Point `--paperbanana-dir` (or `PO_PAPERBANANA_DIR`) at
   a checkout with `data/PaperBananaBench/` and `style_guides/` if you have it.
 - Agent calls are slower than direct API calls; a full run makes roughly 60–70 calls.
-  `--max-agent-concurrency` (default 4) limits parallel child sessions.
+  `--max-agent-concurrency` (default 4) limits parallel child sessions. Read-only calls share
+  the same `--cwd` (`_agent_io/`) to keep Harness system prefixes identical for Prompt Caching,
+  and every call's duration and byte size are logged to `_agent_io/calls.jsonl`. Use
+  `--fast-backend` (e.g. a low-thinking harness or fast API model) to speed up auxiliary steps.
 
 ## Changes relative to upstream
 

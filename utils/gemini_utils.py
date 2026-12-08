@@ -184,11 +184,13 @@ def call_gemini_with_contents(
     raw_response = None
     parsed_response = None
 
-    model_name = resolve_model(model_name, has_images=contents_have_images(contents))
+    label = caller_label()
+    model_name = resolve_model(
+        model_name, has_images=contents_have_images(contents), label=label
+    )
     use_agent = is_agent_backend(model_name)
     if use_agent:
         max_retries = min(max_retries, int(os.getenv("PO_AGENT_MAX_RETRIES", "3")))
-    label = caller_label() if use_agent else ""
     genai_client = None if use_agent else get_genai_client()
     for attempt in range(max_retries):
         try:

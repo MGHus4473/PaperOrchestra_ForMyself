@@ -40,10 +40,13 @@ Repository and full docs: https://github.com/MGHus4473/PaperOrchestra_ForMyself
 | List Zotero collections | `paper-orchestra zotero collections` |
 
 Backends: `--backend codexhost:antigravity` (default) or any harness from
-`codexhost harness list`; per role `--writer-backend`, `--reviewer-backend`,
-`--plotting-backend`; `--image-backend` must be a tool-using agent (default `codexhost:codex`);
-`--vision-backend` for image inputs if the main harness cannot view images. A
-`paper-orchestra.toml` in the working directory can hold per-paper defaults.
+`codexhost harness list`; `--fast-backend` for lightweight text steps (literature search
+discovery, few-shot selection, citation parsing, e.g. `codexhost:codex?thinking=low`); per role
+`--writer-backend`, `--reviewer-backend`, `--plotting-backend`; `--image-backend` must be a
+tool-using agent (default `codexhost:codex`); `--vision-backend` for image inputs if the main
+harness cannot view images. Read-only calls share a stable `--cwd` for Prompt Caching and log
+timings to `_agent_io/calls.jsonl`. A `paper-orchestra.toml` in the working directory can hold
+per-paper defaults.
 
 ## Raw materials layout
 

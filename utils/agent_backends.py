@@ -36,9 +36,14 @@ in on this machine, so no LLM API key is required:
 Environment variables:
   PO_MODEL_OVERRIDE         Route every non-prefixed model name (e.g. the
                             hard-coded "gemini-3-flash-preview") to this backend.
+  PO_FAST_MODEL             Backend used for lightweight/flash text steps
+                            (literature search discovery, few-shot example
+                            selection, citation parsing, text-only captioning).
   PO_VISION_MODEL           Backend used for calls that carry images
                             (useful when the main harness cannot view images).
-  PO_AGENT_IO_DIR           Where prompts, attachments and replies are stored.
+  PO_AGENT_IO_DIR           Where prompts, attachments, replies and calls.jsonl
+                            are stored. Read-only calls share PO_AGENT_IO_DIR
+                            as a stable --cwd to maximize Prompt Caching.
   PO_AGENT_MAX_CONCURRENCY  Max simultaneous agent calls (default 4).
   PO_AGENT_TIMEOUT_SEC      Max seconds per call (default 1800).
   PO_AGENT_MAX_RETRIES      Retries per call when the reply cannot be parsed (default 3).
@@ -70,9 +75,20 @@ INLINE_PDF_TEXT_LIMIT = 120_000
 
 _call_counter = itertools.count(1)
 _counter_lock = threading.Lock()
+_ledger_lock = threading.Lock()
 _semaphore: Optional[threading.BoundedSemaphore] = None
 _semaphore_lock = threading.Lock()
 _VECTOR_REGISTRY: Dict[str, List[str]] = {}
+
+# Lightweight auxiliary steps that benefit from a lower-latency / lower-thinking backend.
+FAST_CALL_FUNCTIONS = (
+    "_discover_candidates",
+    "_retrieve_paperbanana_examples",
+    "_select_examples_with_llm",
+    "extract_paper_title_from_citation",
+    "extract_reference_from_pdf_text",
+    "generate_figure_caption",
+)
 
 
 def register_vector_artifacts(image_bytes: bytes, paths: List[str]) -> None:
@@ -108,11 +124,26 @@ def is_agent_backend(model_name: Optional[str]) -> bool:
     return bool(model_name) and str(model_name).startswith(AGENT_PREFIXES)
 
 
-def resolve_model(model_name: Optional[str], has_images: bool = False) -> str:
-    """Apply PO_VISION_MODEL / PO_MODEL_OVERRIDE routing rules."""
+def is_fast_call(model_name: Optional[str], label: str = "") -> bool:
+    """True when upstream requested a flash model or a lightweight helper step."""
+    if model_name and "flash" in str(model_name).lower():
+        return True
+    if not label:
+        return False
+    func = label.rsplit(".", 1)[-1]
+    return func in FAST_CALL_FUNCTIONS
+
+
+def resolve_model(
+    model_name: Optional[str], has_images: bool = False, label: str = ""
+) -> str:
+    """Apply PO_VISION_MODEL / PO_FAST_MODEL / PO_MODEL_OVERRIDE routing rules."""
     vision = os.getenv("PO_VISION_MODEL", "").strip()
     if has_images and vision:
         return vision
+    fast = os.getenv("PO_FAST_MODEL", "").strip()
+    if fast and not has_images and is_fast_call(model_name, label):
+        return fast
     if is_agent_backend(model_name):
         return model_name
     override = os.getenv("PO_MODEL_OVERRIDE", "").strip()
@@ -422,12 +453,21 @@ def _run_json(cmd: List[str], timeout: int = 120) -> Dict[str, Any]:
 
 
 def _run_codexhost(
-    harness: str, params: Dict[str, str], task: str, call_dir: str, label: str
+    harness: str,
+    params: Dict[str, str],
+    task: str,
+    call_dir: str,
+    label: str,
+    writable: bool = False,
 ) -> str:
     cli = _codexhost_cli()
     task_path = os.path.join(call_dir, "task.md")
     with open(task_path, "w", encoding="utf-8") as fh:
         fh.write(task)
+
+    # Read-only calls share the stable io_root as --cwd so Harness-injected
+    # environment context stays byte-identical across calls (Prompt Caching).
+    work_dir = call_dir if writable else _io_root()
 
     cmd = cli + [
         "delegate",
@@ -439,7 +479,7 @@ def _run_codexhost(
         "--task-name",
         f"PaperOrchestra: {label}"[:120],
         "--cwd",
-        call_dir,
+        work_dir,
         "--format",
         "json",
     ]
@@ -511,6 +551,7 @@ def _run_codex_cli(
     if not exe:
         raise AgentBackendError("codex CLI not found on PATH.")
     out_path = os.path.join(call_dir, "last_message.txt")
+    work_dir = call_dir if writable else _io_root()
     cmd = [
         exe,
         "exec",
@@ -519,7 +560,7 @@ def _run_codex_cli(
         "-s",
         "workspace-write" if writable else "read-only",
         "-C",
-        call_dir,
+        work_dir,
         "-o",
         out_path,
         "--color",
@@ -566,6 +607,54 @@ def _write_meta(call_dir: str, data: Dict[str, Any]):
         json.dump(meta, fh, indent=2, ensure_ascii=False, default=str)
 
 
+def _append_call_ledger(entry: Dict[str, Any]) -> None:
+    path = os.path.join(_io_root(), "calls.jsonl")
+    line = json.dumps(entry, ensure_ascii=False)
+    with _ledger_lock:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+
+
+def summarize_calls(io_dir: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """Aggregate call count, elapsed wall time and byte totals from calls.jsonl."""
+    root = os.path.abspath(io_dir) if io_dir else _io_root()
+    path = os.path.join(root, "calls.jsonl")
+    if not os.path.exists(path):
+        return None
+    by_backend: Dict[str, Dict[str, Any]] = {}
+    total_calls = 0
+    total_sec = 0.0
+    total_in = 0
+    total_out = 0
+    with open(path, "r", encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except Exception:
+                continue
+            total_calls += 1
+            sec = float(rec.get("elapsed_sec", 0.0))
+            in_b = int(rec.get("prompt_bytes", 0))
+            out_b = int(rec.get("reply_bytes", 0))
+            total_sec += sec
+            total_in += in_b
+            total_out += out_b
+            b = rec.get("backend", "unknown")
+            slot = by_backend.setdefault(b, {"calls": 0, "elapsed_sec": 0.0})
+            slot["calls"] += 1
+            slot["elapsed_sec"] = round(slot["elapsed_sec"] + sec, 2)
+    return {
+        "calls": total_calls,
+        "sum_elapsed_sec": round(total_sec, 2),
+        "prompt_kb": round(total_in / 1024, 1),
+        "reply_kb": round(total_out / 1024, 1),
+        "by_backend": by_backend,
+    }
+
+
 def _execute(
     model_name: str,
     task: str,
@@ -575,15 +664,30 @@ def _execute(
     writable: bool = False,
 ) -> str:
     kind, target, params = parse_backend(model_name)
+    t0 = time.time()
     with _get_semaphore():
         if kind == "codexhost":
-            text = _run_codexhost(target, params, task, call_dir, label)
+            text = _run_codexhost(target, params, task, call_dir, label, writable=writable)
         elif kind == "cli" and target == "codex":
             text = _run_codex_cli(params, task, call_dir, images, writable)
         else:
             raise AgentBackendError(f"Unsupported agent backend '{model_name}'")
+    elapsed = round(time.time() - t0, 2)
     with open(os.path.join(call_dir, "reply.md"), "w", encoding="utf-8") as fh:
         fh.write(text)
+    entry = {
+        "ts": datetime.datetime.now().isoformat(timespec="seconds"),
+        "label": label,
+        "backend": model_name,
+        "elapsed_sec": elapsed,
+        "prompt_bytes": len(task.encode("utf-8")),
+        "reply_bytes": len(text.encode("utf-8")),
+        "images": len(images),
+        "writable": writable,
+        "cwd": call_dir if writable else _io_root(),
+    }
+    _write_meta(call_dir, {"timing": entry})
+    _append_call_ledger(entry)
     return text
 
 

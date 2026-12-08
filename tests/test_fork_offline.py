@@ -167,6 +167,41 @@ def test_openalex_abstract_reconstruction():
     assert _reconstruct_abstract(None) == ""
 
 
+def test_fast_backend_routing_and_call_summary():
+    from utils.agent_backends import is_fast_call, summarize_calls
+
+    os.environ.pop("PO_MODEL_OVERRIDE", None)
+    os.environ.pop("PO_VISION_MODEL", None)
+    os.environ.pop("PO_FAST_MODEL", None)
+    try:
+        assert is_fast_call("gemini-3-flash-preview")
+        assert is_fast_call("codexhost:antigravity", "literature_review_agent._discover_candidates")
+        assert not is_fast_call("codexhost:antigravity", "section_writing_agent.run")
+
+        os.environ["PO_MODEL_OVERRIDE"] = "codexhost:antigravity"
+        os.environ["PO_FAST_MODEL"] = "codexhost:codex?thinking=low"
+        assert resolve_model("gemini-3-flash-preview") == "codexhost:codex?thinking=low"
+        assert resolve_model("codexhost:antigravity", label="paper_banana_utils._select_examples_with_llm") == "codexhost:codex?thinking=low"
+        assert resolve_model("codexhost:antigravity", label="section_writing_agent.run") == "codexhost:antigravity"
+        # Fast backend must never hijack calls with images
+        assert resolve_model("codexhost:antigravity", has_images=True, label="paper_banana_utils.generate_figure_caption") == "codexhost:antigravity"
+
+        tmp = tempfile.mkdtemp()
+        try:
+            with open(os.path.join(tmp, "calls.jsonl"), "w", encoding="utf-8") as fh:
+                fh.write('{"backend":"codexhost:codex?thinking=low","elapsed_sec":3.5,"prompt_bytes":1024,"reply_bytes":512}\n')
+                fh.write('{"backend":"codexhost:antigravity","elapsed_sec":12.0,"prompt_bytes":2048,"reply_bytes":1024}\n')
+            s = summarize_calls(tmp)
+            assert s["calls"] == 2 and s["sum_elapsed_sec"] == 15.5
+            assert s["by_backend"]["codexhost:codex?thinking=low"]["calls"] == 1
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    finally:
+        os.environ.pop("PO_MODEL_OVERRIDE", None)
+        os.environ.pop("PO_VISION_MODEL", None)
+        os.environ.pop("PO_FAST_MODEL", None)
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

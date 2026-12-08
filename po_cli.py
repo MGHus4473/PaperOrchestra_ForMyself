@@ -90,12 +90,25 @@ def _set_agent_env(args, io_dir: str):
     os.environ["PO_AGENT_IO_DIR"] = os.path.abspath(io_dir)
     if getattr(args, "backend", None):
         os.environ["PO_MODEL_OVERRIDE"] = args.backend
+    if getattr(args, "fast_backend", None):
+        os.environ["PO_FAST_MODEL"] = args.fast_backend
     if getattr(args, "vision_backend", None):
         os.environ["PO_VISION_MODEL"] = args.vision_backend
     if getattr(args, "image_backend", None):
         os.environ["PO_IMAGE_MODEL"] = args.image_backend
     if getattr(args, "max_agent_concurrency", None):
         os.environ["PO_AGENT_MAX_CONCURRENCY"] = str(args.max_agent_concurrency)
+
+
+def _print_call_summary():
+    from utils.agent_backends import summarize_calls
+
+    s = summarize_calls()
+    if s and s["calls"]:
+        print(
+            f"[agent-telemetry] calls={s['calls']}, sum_time={s['sum_elapsed_sec']}s, "
+            f"prompt={s['prompt_kb']}KB, reply={s['reply_kb']}KB, by_backend={s['by_backend']}"
+        )
 
 
 def _style_reference(args, out_dir: str, idea_text: str = "") -> str | None:
@@ -147,6 +160,11 @@ def _add_backend_args(p: argparse.ArgumentParser):
         help="Default for every role: codexhost:<harness>[?model=..&thinking=..], "
         "cli:codex, or an upstream model name such as gemini-3.1-pro-preview "
         f"(needs its API key). Default: {DEFAULT_BACKEND}",
+    )
+    g.add_argument(
+        "--fast-backend",
+        help="Lighter/faster backend for auxiliary text steps (literature search "
+        "discovery, few-shot retrieval, citation parsing). Example: codexhost:codex?thinking=low",
     )
     g.add_argument("--vision-backend", help="Backend for calls that include images.")
     g.add_argument("--max-agent-concurrency", type=int, default=4)
@@ -222,6 +240,7 @@ def cmd_write(args, passthrough):
 
     sys.argv = argv
     paper_writing_cli.main()
+    _print_call_summary()
     print(f"\nDone. Output: {output_dir}")
 
 
@@ -240,6 +259,7 @@ def cmd_review(args, _):
         with open(args.out, "w", encoding="utf-8") as fh:
             fh.write(out)
         print(f"Review written to {args.out}")
+    _print_call_summary()
     print(out)
 
 
@@ -287,6 +307,7 @@ def cmd_refine(args, _):
         work_dir=work,
     )
     pdf = agent.run(texfile_path=os.path.join(work, os.path.basename(args.tex)))
+    _print_call_summary()
     print(f"Refined paper: {pdf}\nWork dir (reviews, worklogs, every version): {work}")
     print("Your original files were not modified.")
 

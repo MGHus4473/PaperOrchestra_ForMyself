@@ -202,6 +202,32 @@ def test_fast_backend_routing_and_call_summary():
         os.environ.pop("PO_FAST_MODEL", None)
 
 
+def test_dedicated_workspace_and_parent_thread_reuse():
+    from utils.agent_backends import ensure_run_parent_thread, get_codexhost_workspace
+
+    tmp = tempfile.mkdtemp(prefix="po_ws_test_")
+    old_ws = os.environ.get("PO_CODEXHOST_WORKSPACE")
+    old_pt = os.environ.get("PO_PARENT_THREAD")
+    try:
+        os.environ["PO_CODEXHOST_WORKSPACE"] = tmp
+        assert get_codexhost_workspace() == os.path.abspath(tmp)
+        os.environ["PO_PARENT_THREAD"] = "existing-parent-123"
+        assert ensure_run_parent_thread("demo", "codexhost:codex", group_run=True) == "existing-parent-123"
+        os.environ.pop("PO_PARENT_THREAD", None)
+        assert ensure_run_parent_thread("demo", "cli:codex", group_run=True) is None
+        assert ensure_run_parent_thread("demo", "codexhost:codex", group_run=False) is None
+    finally:
+        if old_ws is None:
+            os.environ.pop("PO_CODEXHOST_WORKSPACE", None)
+        else:
+            os.environ["PO_CODEXHOST_WORKSPACE"] = old_ws
+        if old_pt is None:
+            os.environ.pop("PO_PARENT_THREAD", None)
+        else:
+            os.environ["PO_PARENT_THREAD"] = old_pt
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

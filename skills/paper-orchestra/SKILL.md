@@ -44,8 +44,11 @@ Backends: `--backend codexhost:antigravity` (default) or any harness from
 discovery, few-shot selection, citation parsing, e.g. `codexhost:codex?thinking=low`); per role
 `--writer-backend`, `--reviewer-backend`, `--plotting-backend`; `--image-backend` must be a
 tool-using agent (default `codexhost:codex`); `--vision-backend` for image inputs if the main
-harness cannot view images. Read-only calls share a stable `--cwd` for Prompt Caching and log
-timings to `_agent_io/calls.jsonl`. A `paper-orchestra.toml` in the working directory can hold
+harness cannot view images. All CodexHost child threads share one dedicated `--cwd`
+(`~/.paper-orchestra/codexhost_workspace`, override with `--codexhost-workspace`) and
+auto-group under one per-run `--parent-thread` (override with `--parent-thread <id>` or
+`--no-group-run`) so the sidebar stays clean and Prompt Caching stays warm; timings log to
+`_agent_io/calls.jsonl`. A `paper-orchestra.toml` in the working directory can hold
 per-paper defaults.
 
 ## Raw materials layout

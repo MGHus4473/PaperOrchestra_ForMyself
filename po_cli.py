@@ -96,8 +96,20 @@ def _set_agent_env(args, io_dir: str):
         os.environ["PO_VISION_MODEL"] = args.vision_backend
     if getattr(args, "image_backend", None):
         os.environ["PO_IMAGE_MODEL"] = args.image_backend
+    if getattr(args, "codexhost_workspace", None):
+        os.environ["PO_CODEXHOST_WORKSPACE"] = os.path.abspath(args.codexhost_workspace)
+    if getattr(args, "parent_thread", None):
+        os.environ["PO_PARENT_THREAD"] = args.parent_thread
     if getattr(args, "max_agent_concurrency", None):
         os.environ["PO_AGENT_MAX_CONCURRENCY"] = str(args.max_agent_concurrency)
+
+
+def _maybe_group_run(args, run_name: str, default_group: bool = True):
+    from utils.agent_backends import ensure_run_parent_thread
+
+    group = default_group and not getattr(args, "no_group_run", False)
+    root_backend = getattr(args, "fast_backend", None) or getattr(args, "backend", None) or DEFAULT_BACKEND
+    return ensure_run_parent_thread(run_name, root_backend, group_run=group)
 
 
 def _print_call_summary():
@@ -167,6 +179,20 @@ def _add_backend_args(p: argparse.ArgumentParser):
         "discovery, few-shot retrieval, citation parsing). Example: codexhost:codex?thinking=low",
     )
     g.add_argument("--vision-backend", help="Backend for calls that include images.")
+    g.add_argument(
+        "--codexhost-workspace",
+        help="Dedicated --cwd project directory shared by CodexHost child threads "
+        "(default: ~/.paper-orchestra/codexhost_workspace) so daily workspaces stay clean.",
+    )
+    g.add_argument(
+        "--parent-thread",
+        help="Attach all CodexHost child threads under an existing parent Thread ID.",
+    )
+    g.add_argument(
+        "--no-group-run",
+        action="store_true",
+        help="Do not auto-create a root grouping Thread for multi-step runs.",
+    )
     g.add_argument("--max-agent-concurrency", type=int, default=4)
     g.add_argument("--agent-io-dir", help="Where agent prompts/replies are stored.")
 
@@ -192,6 +218,7 @@ def cmd_write(args, passthrough):
     )
     os.makedirs(output_dir, exist_ok=True)
     _set_agent_env(args, args.agent_io_dir or os.path.join(output_dir, "_agent_io"))
+    _maybe_group_run(args, os.path.basename(os.path.abspath(output_dir)), default_group=True)
 
     idea_text = ""
     idea_path = os.path.join(args.raw_materials_dir, args.idea_filename)
@@ -246,6 +273,7 @@ def cmd_write(args, passthrough):
 
 def cmd_review(args, _):
     _set_agent_env(args, args.agent_io_dir or os.path.join(os.path.dirname(os.path.abspath(args.pdf)), "_agent_io_review"))
+    _maybe_group_run(args, f"review-{os.path.basename(args.pdf)}", default_group=args.ensemble > 1)
     from autoraters.agent_review import perform_review_agentreview
     from utils.pdf_utils import load_paper
 
@@ -289,6 +317,7 @@ def cmd_refine(args, _):
     work = os.path.abspath(work)
     shutil.copytree(src_dir, work, dirs_exist_ok=True)
     _set_agent_env(args, args.agent_io_dir or os.path.join(work, "_agent_io"))
+    _maybe_group_run(args, f"refine-{os.path.basename(work)}", default_group=True)
     style = _style_reference(args, work)
     if style:
         os.environ["PO_STYLE_REFERENCE_FILE"] = style

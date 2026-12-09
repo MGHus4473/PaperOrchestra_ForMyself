@@ -42,8 +42,13 @@ Environment variables:
   PO_VISION_MODEL           Backend used for calls that carry images
                             (useful when the main harness cannot view images).
   PO_AGENT_IO_DIR           Where prompts, attachments, replies and calls.jsonl
-                            are stored. Read-only calls share PO_AGENT_IO_DIR
-                            as a stable --cwd to maximize Prompt Caching.
+                            are stored.
+  PO_CODEXHOST_WORKSPACE    Dedicated --cwd project directory shared by all
+                            CodexHost child threads so daily workspaces stay
+                            clean and Prompt Caching stays warm (default:
+                            ~/.paper-orchestra/codexhost_workspace).
+  PO_PARENT_THREAD          Parent thread ID passed as --parent-thread so all
+                            child threads of a run fold under one root thread.
   PO_AGENT_MAX_CONCURRENCY  Max simultaneous agent calls (default 4).
   PO_AGENT_TIMEOUT_SEC      Max seconds per call (default 1800).
   PO_AGENT_MAX_RETRIES      Retries per call when the reply cannot be parsed (default 3).
@@ -202,6 +207,17 @@ def _io_root() -> str:
         )
     os.makedirs(root, exist_ok=True)
     return os.path.abspath(root)
+
+
+def get_codexhost_workspace() -> str:
+    """Single dedicated --cwd directory for CodexHost sidebar grouping & Prompt Caching."""
+    ws = os.getenv("PO_CODEXHOST_WORKSPACE", "").strip()
+    if not ws:
+        ws = os.path.join(
+            os.path.expanduser("~"), ".paper-orchestra", "codexhost_workspace"
+        )
+    os.makedirs(ws, exist_ok=True)
+    return os.path.abspath(ws)
 
 
 def _new_call_dir(label: str) -> str:
@@ -459,15 +475,16 @@ def _run_codexhost(
     call_dir: str,
     label: str,
     writable: bool = False,
+    parent_thread: Optional[str] = None,
 ) -> str:
     cli = _codexhost_cli()
     task_path = os.path.join(call_dir, "task.md")
     with open(task_path, "w", encoding="utf-8") as fh:
         fh.write(task)
 
-    # Read-only calls share the stable io_root as --cwd so Harness-injected
-    # environment context stays byte-identical across calls (Prompt Caching).
-    work_dir = call_dir if writable else _io_root()
+    # Use one dedicated project directory as --cwd so CodexHost folds all
+    # automated runs into a single sidebar project and keeps prefixes identical.
+    work_dir = get_codexhost_workspace()
 
     cmd = cli + [
         "delegate",
@@ -483,6 +500,13 @@ def _run_codexhost(
         "--format",
         "json",
     ]
+    resolved_parent = (
+        parent_thread
+        if parent_thread is not None
+        else os.getenv("PO_PARENT_THREAD", "").strip()
+    )
+    if resolved_parent:
+        cmd += ["--parent-thread", resolved_parent]
     if params.get("model"):
         cmd += ["--model", params["model"]]
     if params.get("thinking"):
@@ -551,7 +575,7 @@ def _run_codex_cli(
     if not exe:
         raise AgentBackendError("codex CLI not found on PATH.")
     out_path = os.path.join(call_dir, "last_message.txt")
-    work_dir = call_dir if writable else _io_root()
+    work_dir = get_codexhost_workspace()
     cmd = [
         exe,
         "exec",
@@ -684,11 +708,81 @@ def _execute(
         "reply_bytes": len(text.encode("utf-8")),
         "images": len(images),
         "writable": writable,
-        "cwd": call_dir if writable else _io_root(),
+        "cwd": get_codexhost_workspace(),
+        "parent_thread": os.getenv("PO_PARENT_THREAD", "").strip() or None,
     }
     _write_meta(call_dir, {"timing": entry})
     _append_call_ledger(entry)
     return text
+
+
+def ensure_run_parent_thread(
+    run_name: str,
+    backend_spec: str,
+    group_run: bool = True,
+) -> Optional[str]:
+    """Ensure a root parent Thread exists for grouping a multi-step CodexHost run.
+
+    If PO_PARENT_THREAD is already set (e.g. via --parent-thread), reuses it.
+    Otherwise, when group_run is True and backend_spec uses codexhost:, creates
+    one lightweight root Thread in the dedicated workspace and exports its ID
+    in PO_PARENT_THREAD so every subsequent child Thread folds underneath it.
+    """
+    existing = os.getenv("PO_PARENT_THREAD", "").strip()
+    if existing:
+        return existing
+    if not group_run or not is_agent_backend(backend_spec):
+        return None
+    kind, harness, params = parse_backend(backend_spec)
+    if kind != "codexhost":
+        return None
+
+    call_dir = _new_call_dir("run-root")
+    cli = _codexhost_cli()
+    task_path = os.path.join(call_dir, "task.md")
+    with open(task_path, "w", encoding="utf-8") as fh:
+        fh.write(
+            f"You are the root grouping thread for PaperOrchestra run '{run_name}'.\n"
+            "Do not edit files, browse the web, or run commands. Reply with exactly: OK\n"
+        )
+    cmd = cli + [
+        "delegate",
+        "start",
+        "--harness",
+        harness,
+        "--task-file",
+        task_path,
+        "--task-name",
+        f"PaperOrchestra Run: {run_name}"[:120],
+        "--cwd",
+        get_codexhost_workspace(),
+        "--format",
+        "json",
+    ]
+    if params.get("model"):
+        cmd += ["--model", params["model"]]
+    if params.get("thinking"):
+        cmd += ["--thinking", params["thinking"]]
+
+    started = _run_json(cmd)
+    thread_id = started.get("threadId")
+    if not thread_id:
+        raise AgentBackendError(f"Failed to create run root thread: {started}")
+    _write_meta(call_dir, {"backend": "codexhost", "role": "run-root", "thread": started})
+
+    # Wait briefly for the trivial root Turn to complete so children attach cleanly.
+    deadline = time.time() + 180
+    while True:
+        snap = _run_json(
+            cli + ["thread", "wait", thread_id, "--timeout-ms", "60000", "--format", "json"],
+            timeout=120,
+        )
+        if not snap.get("timedOut") or time.time() > deadline:
+            break
+
+    os.environ["PO_PARENT_THREAD"] = thread_id
+    print(f"[codexhost] grouped run under parent thread: {thread_id} (cwd={get_codexhost_workspace()})")
+    return thread_id
 
 
 # ---------------------------------------------------------------------------
@@ -735,13 +829,19 @@ def generate_image(
     meta.json so they can be reused in the paper.
     """
     call_dir = _new_call_dir(label)
-    png_path = os.path.join(call_dir, "figure.png")
+    # Keep writable diagram scratch inside the dedicated workspace (--cwd) so
+    # workspace-write sandboxes succeed without creating extra sidebar projects.
+    work_sub = os.path.join(
+        get_codexhost_workspace(), "diagrams", os.path.basename(call_dir)
+    )
+    os.makedirs(work_sub, exist_ok=True)
+    png_path = os.path.join(work_sub, "figure.png")
     request = f"""Draw the academic diagram described below as a VECTOR figure.
 
-1. Write the figure source into {call_dir}: preferably a standalone TikZ file
+1. Write the figure source into {work_sub}: preferably a standalone TikZ file
    `figure.tex` (\\documentclass[tikz,border=4pt]{{standalone}}), otherwise
    `figure.svg` or a Python matplotlib script `figure.py`.
-2. Compile/render it inside {call_dir}:
+2. Compile/render it inside {work_sub}:
    - TikZ: run `pdflatex -interaction=nonstopmode figure.tex` to get `figure.pdf`.
    - Convert to `figure.png` (at least 1800 px wide). If no converter is
      available, run `uv run --with pymupdf python -c "import pymupdf; d=pymupdf.open('figure.pdf'); d[0].get_pixmap(dpi=300).save('figure.png')"`.
@@ -758,7 +858,7 @@ Diagram description:
         prompt_text=request,
         attachments=[],
         system_instruction=system_instruction,
-        call_dir=call_dir,
+        call_dir=work_sub,
         web_search=False,
         writable_outputs=["figure.png"],
     )
@@ -768,19 +868,22 @@ Diagram description:
         print(f"Warning: agent diagram generation failed: {e}")
         return None
     if not os.path.exists(png_path):
-        candidates = [f for f in os.listdir(call_dir) if f.lower().endswith(".png")]
+        candidates = [f for f in os.listdir(work_sub) if f.lower().endswith(".png")]
         if not candidates:
-            print(f"Warning: agent did not produce a PNG in {call_dir}")
+            print(f"Warning: agent did not produce a PNG in {work_sub}")
             return None
-        png_path = os.path.join(call_dir, candidates[0])
+        png_path = os.path.join(work_sub, candidates[0])
     with open(png_path, "rb") as fh:
         data = fh.read()
-    vector = [
-        os.path.join(call_dir, f)
-        for f in os.listdir(call_dir)
-        if f.lower().endswith((".pdf", ".svg", ".tex", ".py")) and f != "task.md"
-    ]
-    _write_meta(call_dir, {"png": png_path, "vector_artifacts": vector})
+    # Mirror produced artifacts into call_dir for complete _agent_io auditing.
+    shutil.copy2(png_path, os.path.join(call_dir, "figure.png"))
+    vector = []
+    for f in os.listdir(work_sub):
+        if f.lower().endswith((".pdf", ".svg", ".tex", ".py")) and f != "task.md":
+            dst = os.path.join(call_dir, f)
+            shutil.copy2(os.path.join(work_sub, f), dst)
+            vector.append(dst)
+    _write_meta(call_dir, {"png": os.path.join(call_dir, "figure.png"), "work_sub": work_sub, "vector_artifacts": vector})
     with _counter_lock:
         _VECTOR_REGISTRY[hashlib.sha1(data).hexdigest()] = vector
     if save_path:

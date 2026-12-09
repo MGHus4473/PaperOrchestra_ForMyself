@@ -75,6 +75,8 @@ and `academic-paper-polish` skills.
 | `--writer-backend`, `--reviewer-backend`, `--plotting-backend` | Per-role overrides. |
 | `--image-backend` | Draws diagrams; needs a tool-using agent (default `codexhost:codex`). |
 | `--vision-backend` | Used for calls that carry images, if the main harness cannot view images. |
+| `--codexhost-workspace` | Dedicated `--cwd` project directory for CodexHost child threads (default `~/.paper-orchestra/codexhost_workspace`), keeping daily workspaces clean and Prompt Caching warm. |
+| `--parent-thread` / `--no-group-run` | Multi-step runs (`write`, `refine`, multi-reviewer `review`) automatically create one root grouping Thread and attach every child step via `--parent-thread` so the whole run collapses neatly in the sidebar. Pass `--parent-thread <id>` to attach to an existing thread, or `--no-group-run` to disable auto-grouping. |
 | `codexhost:<h>?model=<id>&thinking=<opt>` | Pin a model/thinking level (see `codexhost harness inspect <h>`). |
 
 Every hard-coded upstream model name (for example the literature search model) is routed to
@@ -118,10 +120,12 @@ best for early drafts; for papers that already contain manual edits prefer targe
 - PaperBanana references are optional. Point `--paperbanana-dir` (or `PO_PAPERBANANA_DIR`) at
   a checkout with `data/PaperBananaBench/` and `style_guides/` if you have it.
 - Agent calls are slower than direct API calls; a full run makes roughly 60–70 calls.
-  `--max-agent-concurrency` (default 4) limits parallel child sessions. Read-only calls share
-  the same `--cwd` (`_agent_io/`) to keep Harness system prefixes identical for Prompt Caching,
-  and every call's duration and byte size are logged to `_agent_io/calls.jsonl`. Use
-  `--fast-backend` (e.g. a low-thinking harness or fast API model) to speed up auxiliary steps.
+  `--max-agent-concurrency` (default 4) limits parallel child sessions. All CodexHost child
+  threads share a single dedicated `--cwd` (`~/.paper-orchestra/codexhost_workspace`) and
+  fold under one per-run `--parent-thread`, keeping your daily workspace sidebar clean and
+  system prefixes identical for Prompt Caching. Every call's duration and byte size are logged
+  to `_agent_io/calls.jsonl`. Use `--fast-backend` (e.g. a low-thinking harness or fast API
+  model) to speed up auxiliary steps.
 
 ## Changes relative to upstream
 

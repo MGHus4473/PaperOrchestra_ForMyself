@@ -117,9 +117,10 @@ def _print_call_summary():
 
     s = summarize_calls()
     if s and s["calls"]:
+        tok = f", tokens={s['usage']}" if s.get("usage") else ""
         print(
             f"[agent-telemetry] calls={s['calls']}, sum_time={s['sum_elapsed_sec']}s, "
-            f"prompt={s['prompt_kb']}KB, reply={s['reply_kb']}KB, by_backend={s['by_backend']}"
+            f"prompt={s['prompt_kb']}KB, reply={s['reply_kb']}KB{tok}, by_backend={s['by_backend']}"
         )
 
 

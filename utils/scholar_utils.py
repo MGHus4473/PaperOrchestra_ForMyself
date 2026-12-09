@@ -35,6 +35,11 @@ print(f"Using S2 API Key: {S2_API_KEY}")
 # --- SEMANTIC SCHOLAR UTILS ---
 
 _s2_cooldown_until: float = 0.0
+
+
+def is_s2_in_cooldown() -> bool:
+    """True when S2 recently returned 429 and searches are using OpenAlex/arXiv."""
+    return time.time() < _s2_cooldown_until
 _OPENALEX_HEADERS = {
     "User-Agent": "PaperOrchestra_ForMyself/0.1 (https://github.com/MGHus4473/PaperOrchestra_ForMyself)"
 }

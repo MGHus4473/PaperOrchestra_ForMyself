@@ -39,16 +39,19 @@ Repository and full docs: https://github.com/MGHus4473/PaperOrchestra_ForMyself
 | Writing-style reference file from Zotero | `paper-orchestra style-refs --style-collection "<name>" --idea idea.md --out style_reference.md` |
 | List Zotero collections | `paper-orchestra zotero collections` |
 
-Backends: `--backend codexhost:antigravity` (default) or any harness from
+Backends: `--backend codexhost:antigravity` (default), `cli:codex` (lowest token/latency
+key-free option: skips MCP/rules with `--ignore-user-config --ignore-rules` while keeping
+`CODEX_HOME` login, supports `?thinking=low|medium|high`), or any harness from
 `codexhost harness list`; `--fast-backend` for lightweight text steps (literature search
-discovery, few-shot selection, citation parsing, e.g. `codexhost:codex?thinking=low`); per role
+discovery, few-shot selection, citation parsing, e.g. `cli:codex?thinking=low`); per role
 `--writer-backend`, `--reviewer-backend`, `--plotting-backend`; `--image-backend` must be a
 tool-using agent (default `codexhost:codex`); `--vision-backend` for image inputs if the main
-harness cannot view images. All CodexHost child threads share one dedicated `--cwd`
+harness cannot view images. Literature discovery batches tasks automatically on agent backends,
+and 3-reviewer ensemble runs in parallel. All CodexHost child threads share one dedicated `--cwd`
 (`~/.paper-orchestra/codexhost_workspace`, override with `--codexhost-workspace`) and
 auto-group under one per-run `--parent-thread` (override with `--parent-thread <id>` or
-`--no-group-run`) so the sidebar stays clean and Prompt Caching stays warm; timings log to
-`_agent_io/calls.jsonl`. A `paper-orchestra.toml` in the working directory can hold
+`--no-group-run`) so the sidebar stays clean and Prompt Caching stays warm; timings and token
+usage log to `_agent_io/calls.jsonl`. A `paper-orchestra.toml` in the working directory can hold
 per-paper defaults.
 
 ## Raw materials layout

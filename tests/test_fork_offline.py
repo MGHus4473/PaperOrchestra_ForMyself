@@ -228,6 +228,24 @@ def test_dedicated_workspace_and_parent_thread_reuse():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_smart_pdf_inlining_and_usage_parser():
+    from utils.agent_backends import _parse_codex_jsonl_usage, is_fast_call
+
+    att = [{"path": "/tmp/a.pdf", "kind": "pdf", "text_path": "/tmp/a.txt", "text": "UNIQUE_PDF_BODY_TEXT"}]
+    short_task = build_task("Rate this paper.", att, None, "/tmp", web_search=False)
+    assert "UNIQUE_PDF_BODY_TEXT" in short_task
+    latex_task = build_task(r"\documentclass{article}\begin{document}hello\end{document}", att, None, "/tmp", web_search=False)
+    assert "UNIQUE_PDF_BODY_TEXT" not in latex_task
+    assert "/tmp/a.txt" in latex_task
+
+    assert is_fast_call("codexhost:antigravity", "literature_review_agent._discover_candidates_batch")
+    u = _parse_codex_jsonl_usage(
+        '{"type":"thread.started"}\n'
+        '{"type":"turn.completed","usage":{"input_tokens":16291,"cached_input_tokens":9728,"output_tokens":42}}\n'
+    )
+    assert u == {"input_tokens": 16291, "cached_input_tokens": 9728, "output_tokens": 42}
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

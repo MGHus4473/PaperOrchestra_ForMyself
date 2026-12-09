@@ -88,6 +88,7 @@ _VECTOR_REGISTRY: Dict[str, List[str]] = {}
 # Lightweight auxiliary steps that benefit from a lower-latency / lower-thinking backend.
 FAST_CALL_FUNCTIONS = (
     "_discover_candidates",
+    "_discover_candidates_batch",
     "_retrieve_paperbanana_examples",
     "_select_examples_with_llm",
     "extract_paper_title_from_citation",
@@ -400,7 +401,12 @@ def build_task(
 
     sections += ["# Request", prompt_text]
 
-    if inline_attachment_text:
+    # Avoid duplicating 40K-60K chars of extracted PDF text when the prompt
+    # already carries the full LaTeX source (e.g. ContentRefinementAgent).
+    already_has_paper = (
+        "\\begin{document}" in prompt_text or "\\documentclass" in prompt_text
+    )
+    if inline_attachment_text and not already_has_paper:
         budget = INLINE_PDF_TEXT_LIMIT
         for i, att in enumerate(attachments, 1):
             if att["kind"] == "pdf" and att.get("text"):
@@ -564,18 +570,34 @@ def _run_codexhost(
         raise
 
 
+def _parse_codex_jsonl_usage(stdout: str) -> Optional[Dict[str, Any]]:
+    usage = None
+    for line in (stdout or "").splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            ev = json.loads(line)
+        except Exception:
+            continue
+        if ev.get("type") == "turn.completed" and isinstance(ev.get("usage"), dict):
+            usage = ev["usage"]
+    return usage
+
+
 def _run_codex_cli(
     params: Dict[str, str],
     task: str,
     call_dir: str,
     images: List[str],
     writable: bool,
-) -> str:
+) -> Tuple[str, Optional[Dict[str, Any]]]:
     exe = shutil.which("codex")
     if not exe:
         raise AgentBackendError("codex CLI not found on PATH.")
     out_path = os.path.join(call_dir, "last_message.txt")
     work_dir = get_codexhost_workspace()
+    lean = params.get("full") != "1" and os.getenv("PO_CODEX_LEAN", "1") != "0"
     cmd = [
         exe,
         "exec",
@@ -587,11 +609,18 @@ def _run_codex_cli(
         work_dir,
         "-o",
         out_path,
+        "--json",
         "--color",
         "never",
     ]
+    if lean:
+        # Skip user config.toml (MCP servers, heavy tool schemas) and rules while
+        # still reusing CODEX_HOME login auth. Cuts ~80%+ overhead per call.
+        cmd += ["--ignore-user-config", "--ignore-rules"]
     if params.get("model"):
         cmd += ["-m", params["model"]]
+    if params.get("thinking"):
+        cmd += ["-c", f'model_reasoning_effort="{params["thinking"]}"']
     for img in images:
         cmd += ["-i", img]
     cmd.append("-")
@@ -606,12 +635,16 @@ def _run_codex_cli(
         errors="replace",
         timeout=int(os.getenv("PO_AGENT_TIMEOUT_SEC", "1800")),
     )
-    _write_meta(call_dir, {"backend": "cli:codex", "returncode": proc.returncode})
+    usage = _parse_codex_jsonl_usage(proc.stdout)
+    _write_meta(
+        call_dir,
+        {"backend": "cli:codex", "lean": lean, "returncode": proc.returncode, "usage": usage},
+    )
     if os.path.exists(out_path):
         with open(out_path, "r", encoding="utf-8", errors="replace") as fh:
             text = fh.read().strip()
         if text:
-            return text
+            return text, usage
     raise AgentBackendError(
         f"codex exec failed ({proc.returncode}): {proc.stderr.strip()[-2000:]}"
     )
@@ -650,6 +683,9 @@ def summarize_calls(io_dir: Optional[str] = None) -> Optional[Dict[str, Any]]:
     total_sec = 0.0
     total_in = 0
     total_out = 0
+    total_in_tok = 0
+    total_cached_tok = 0
+    total_out_tok = 0
     with open(path, "r", encoding="utf-8") as fh:
         for line in fh:
             line = line.strip()
@@ -666,17 +702,28 @@ def summarize_calls(io_dir: Optional[str] = None) -> Optional[Dict[str, Any]]:
             total_sec += sec
             total_in += in_b
             total_out += out_b
+            u = rec.get("usage") or {}
+            total_in_tok += int(u.get("input_tokens", 0) or 0)
+            total_cached_tok += int(u.get("cached_input_tokens", 0) or 0)
+            total_out_tok += int(u.get("output_tokens", 0) or 0)
             b = rec.get("backend", "unknown")
             slot = by_backend.setdefault(b, {"calls": 0, "elapsed_sec": 0.0})
             slot["calls"] += 1
             slot["elapsed_sec"] = round(slot["elapsed_sec"] + sec, 2)
-    return {
+    out = {
         "calls": total_calls,
         "sum_elapsed_sec": round(total_sec, 2),
         "prompt_kb": round(total_in / 1024, 1),
         "reply_kb": round(total_out / 1024, 1),
         "by_backend": by_backend,
     }
+    if total_in_tok:
+        out["usage"] = {
+            "input_tokens": total_in_tok,
+            "cached_input_tokens": total_cached_tok,
+            "output_tokens": total_out_tok,
+        }
+    return out
 
 
 def _execute(
@@ -689,11 +736,12 @@ def _execute(
 ) -> str:
     kind, target, params = parse_backend(model_name)
     t0 = time.time()
+    usage = None
     with _get_semaphore():
         if kind == "codexhost":
             text = _run_codexhost(target, params, task, call_dir, label, writable=writable)
         elif kind == "cli" and target == "codex":
-            text = _run_codex_cli(params, task, call_dir, images, writable)
+            text, usage = _run_codex_cli(params, task, call_dir, images, writable)
         else:
             raise AgentBackendError(f"Unsupported agent backend '{model_name}'")
     elapsed = round(time.time() - t0, 2)
@@ -711,6 +759,8 @@ def _execute(
         "cwd": get_codexhost_workspace(),
         "parent_thread": os.getenv("PO_PARENT_THREAD", "").strip() or None,
     }
+    if usage:
+        entry["usage"] = usage
     _write_meta(call_dir, {"timing": entry})
     _append_call_ledger(entry)
     return text

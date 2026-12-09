@@ -26,7 +26,8 @@ from methods.prompts.literature_review_agent import (
     literature_review_agent_writter_prompt,
 )
 from utils.gemini_utils import call_gemini_with_contents, parse_gemini_latex_results
-from utils.scholar_utils import s2_title_search
+from utils.scholar_utils import is_s2_in_cooldown, s2_title_search
+from utils.agent_backends import is_agent_backend, resolve_model  # fork addition
 from utils.style_reference import get_style_reference_block  # fork addition
 
 
@@ -176,26 +177,77 @@ class HybridLiteratureAgent:
         self._safe_print(f"   🔎 Phase 1a: Google Candidates Discovery (MaxPool=10)...")
         all_candidates_with_tasks = []
 
-        with ThreadPoolExecutor(max_workers=10) as executor:  # Fast for Google Search!
-            future_to_task = {
-                executor.submit(
-                    self._process_search_task_google, task, outline, cutoff_date
-                ): task
-                for task in active_tasks
-            }
-            for future in as_completed(future_to_task):
-                task = future_to_task[future]
-                try:
-                    cands = future.result()
-                    if cands:
-                        for cand_item in cands:
-                            all_candidates_with_tasks.append(
-                                {"cand": cand_item, "task": task}
-                            )
-                except Exception as exc:
-                    self._safe_print(
-                        f"      ❌ Google Search failed for '{task['focus'][:20]}...': {exc}"
-                    )
+        # Fork optimization: when running through an agent backend, batch small
+        # search tasks so we launch 2-4 child sessions instead of 15-30.
+        eff_model = resolve_model(
+            "gemini-3-flash-preview",
+            label="literature_review_agent._discover_candidates",
+        )
+        default_batch = 6 if is_agent_backend(eff_model) else 1
+        batch_size = max(1, int(os.getenv("PO_LIT_BATCH_SIZE", str(default_batch))))
+
+        if batch_size > 1 and len(active_tasks) > 1:
+            targeted = [t for t in active_tasks if t.get("search_type") == "targeted"]
+            explore = [t for t in active_tasks if t.get("search_type") != "targeted"]
+            batches = [
+                targeted[i : i + max(batch_size, 8)]
+                for i in range(0, len(targeted), max(batch_size, 8))
+            ] + [
+                explore[i : i + min(batch_size, 5)]
+                for i in range(0, len(explore), min(batch_size, 5))
+            ]
+            self._safe_print(
+                f"   ⚡ Batched {len(active_tasks)} search tasks into {len(batches)} discovery call(s)."
+            )
+            fallback_tasks = []
+            with ThreadPoolExecutor(max_workers=min(4, len(batches))) as executor:
+                future_to_batch = {
+                    executor.submit(
+                        self._discover_candidates_batch, batch, outline, cutoff_date
+                    ): batch
+                    for batch in batches
+                }
+                for future in as_completed(future_to_batch):
+                    batch = future_to_batch[future]
+                    try:
+                        by_idx = future.result()
+                        for idx, task in enumerate(batch):
+                            cands = by_idx.get(idx, [])
+                            if cands:
+                                for cand_item in cands:
+                                    all_candidates_with_tasks.append(
+                                        {"cand": cand_item, "task": task}
+                                    )
+                            else:
+                                fallback_tasks.append(task)
+                    except Exception as exc:
+                        self._safe_print(f"      ❌ Batch discovery failed ({exc}); falling back.")
+                        fallback_tasks.extend(batch)
+            tasks_single = fallback_tasks
+        else:
+            tasks_single = active_tasks
+
+        if tasks_single:
+            with ThreadPoolExecutor(max_workers=10) as executor:  # Fast for Google Search!
+                future_to_task = {
+                    executor.submit(
+                        self._process_search_task_google, task, outline, cutoff_date
+                    ): task
+                    for task in tasks_single
+                }
+                for future in as_completed(future_to_task):
+                    task = future_to_task[future]
+                    try:
+                        cands = future.result()
+                        if cands:
+                            for cand_item in cands:
+                                all_candidates_with_tasks.append(
+                                    {"cand": cand_item, "task": task}
+                                )
+                    except Exception as exc:
+                        self._safe_print(
+                            f"      ❌ Google Search failed for '{task['focus'][:20]}...': {exc}"
+                        )
 
         self._safe_print(
             f"   📊 Phase 1b: Semantic Scholar Enrichment (Rate-limited, sequential)..."
@@ -203,8 +255,8 @@ class HybridLiteratureAgent:
         import time
 
         for item in all_candidates_with_tasks:
-            # wait 1s per query to avoid SS rate limits!
-            time.sleep(1.0)
+            # Only sleep 1s when calling S2 directly; OpenAlex/arXiv fallbacks are fast.
+            time.sleep(0.15 if is_s2_in_cooldown() else 1.0)
             self._enrich_and_register_paper(
                 item["cand"], item["task"], registry, cutoff_date
             )
@@ -474,6 +526,78 @@ class HybridLiteratureAgent:
         if response_dict["parsed_response"]:
             return response_dict["parsed_response"].get("candidates", [])
         return []
+
+    def _discover_candidates_batch(
+        self, batch_tasks: List[Dict], outline: Dict, cutoff_date: str
+    ) -> Dict[int, List[Dict]]:
+        """Fork optimization: discover candidates for a small batch of tasks in one call."""
+        intro_plan = outline.get("intro_related_work_plan", {}).get(
+            "introduction_strategy", {}
+        )
+        core_problem = intro_plan.get("problem_gap_hypothesis", "N/A")
+        is_targeted = all(t.get("search_type") == "targeted" for t in batch_tasks)
+
+        lines = []
+        for idx, t in enumerate(batch_tasks):
+            lines.append(
+                f'- task_id: {idx}\n  section: "{t["section"]}"\n'
+                f'  type: "{t.get("search_type", "exploration")}"\n'
+                f'  focus: "{t["focus"]}"\n  context: "{t["context"]}"'
+            )
+        tasks_block = "\n".join(lines)
+
+        if is_targeted:
+            goal = (
+                "For EACH targeted task below, identify the EXACT primary academic paper "
+                "(dataset, baseline, or core method) described by `focus`. Return 1 candidate per task_id."
+            )
+        else:
+            goal = (
+                "For EACH exploration task below, find 6-10 real, influential academic papers "
+                "(ArXiv, CVPR, NeurIPS, ICML, ICLR, ECCV, ICCV, TPAMI, etc.) matching that task. "
+                "Avoid duplicates across tasks where possible."
+            )
+
+        prompt = f"""{goal}
+
+BROADER PROJECT PROBLEM: {core_problem}
+CUTOFF DATE: Published BEFORE {cutoff_date}
+
+TASKS:
+{tasks_block}
+
+INSTRUCTIONS:
+1. Return ONLY REAL published/arXiv papers with exact titles and years. Never invent titles.
+2. Return a single ```json``` object mapping each string task_id ("0", "1", ...) to its list of candidate objects:
+```json
+{{
+  "results": {{
+    "0": [{{"title": "Exact Paper Title", "year": 2021, "reason": "Why it matches"}}],
+    "1": [...]
+  }}
+}}
+```
+"""
+        response_dict = call_gemini_with_contents(
+            model_name="gemini-3-flash-preview",
+            contents=[prompt],
+            generation_configs={
+                "tools": [self.google_search_tool],
+                "temperature": 0.1 if is_targeted else 0.4,
+            },
+        )
+        parsed = response_dict.get("parsed_response")
+        out: Dict[int, List[Dict]] = {}
+        if isinstance(parsed, dict):
+            res_map = parsed.get("results") if isinstance(parsed.get("results"), dict) else parsed
+            for k, v in res_map.items():
+                try:
+                    idx = int(str(k).strip())
+                except ValueError:
+                    continue
+                if isinstance(v, list):
+                    out[idx] = [c for c in v if isinstance(c, dict) and c.get("title")]
+        return out
 
     def _synthesize_content(self, outline, papers: List[PaperData], cutoff_date: str):
         paper_keys = [p.citation_key for p in papers]

@@ -14,6 +14,7 @@
 
 import os
 import json
+from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 
 from utils.gemini_utils import call_gemini_with_text_prompt
@@ -131,9 +132,10 @@ Here is the paper you are asked to review:
 ```"""
 
     if num_review_ensemble > 1:
-        parsed_reviews = []
-        for i in range(num_review_ensemble):
-            print(f"Generating ensemble review {i + 1}/{num_review_ensemble}...")
+        # Fork optimization: the ensemble reviewers are independent and share
+        # the exact same prompt, so run them concurrently (~3x faster, zero loss).
+        def _run_one(idx: int):
+            print(f"Generating ensemble review {idx + 1}/{num_review_ensemble}...")
             response = call_gemini_with_text_prompt(
                 prompt=base_prompt,
                 model_name=model_name,
@@ -142,7 +144,10 @@ Here is the paper you are asked to review:
                     "system_instruction": reviewer_system_prompt,
                 },
             )
-            parsed_reviews.append(response["parsed_response"])
+            return response["parsed_response"]
+
+        with ThreadPoolExecutor(max_workers=num_review_ensemble) as ex:
+            parsed_reviews = list(ex.map(_run_one, range(num_review_ensemble)))
         review = get_meta_review(model_name, temperature, parsed_reviews)
         if review is None:
             review = parsed_reviews[0]

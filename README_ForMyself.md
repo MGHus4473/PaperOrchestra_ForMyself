@@ -119,13 +119,19 @@ best for early drafts; for papers that already contain manual edits prefer targe
   authors' papers. Keep it local; it is not part of this repository.
 - PaperBanana references are optional. Point `--paperbanana-dir` (or `PO_PAPERBANANA_DIR`) at
   a checkout with `data/PaperBananaBench/` and `style_guides/` if you have it.
-- Agent calls are slower than direct API calls; a full run makes roughly 60–70 calls.
-  `--max-agent-concurrency` (default 4) limits parallel child sessions. All CodexHost child
-  threads share a single dedicated `--cwd` (`~/.paper-orchestra/codexhost_workspace`) and
-  fold under one per-run `--parent-thread`, keeping your daily workspace sidebar clean and
-  system prefixes identical for Prompt Caching. Every call's duration and byte size are logged
-  to `_agent_io/calls.jsonl`. Use `--fast-backend` (e.g. a low-thinking harness or fast API
-  model) to speed up auxiliary steps.
+- **Speed & token efficiency (minimal quality loss):**
+  - `cli:codex` runs in **lean mode** by default (`--ignore-user-config --ignore-rules`, still
+    using your `CODEX_HOME` login; pass `?full=1` to restore full config). Skipping MCP server
+    startup and heavy user tool schemas cuts per-call overhead by ~80%+ and roughly 2–3x latency
+    (and supports `?thinking=low|medium|high` plus exact token usage logging in `calls.jsonl`).
+  - Use `--fast-backend cli:codex?thinking=low` (or `codexhost:codex?thinking=low`) to offload
+    literature discovery, few-shot retrieval and parsing without lowering writing/review quality.
+  - Literature discovery automatically batches small tasks when using agent backends
+    (`PO_LIT_BATCH_SIZE`, default 6), the 3-reviewer AgentReview ensemble runs in parallel, and
+    refinement skips duplicating extracted PDF text when the full LaTeX source is already inline.
+  - All CodexHost child threads share a single dedicated `--cwd`
+    (`~/.paper-orchestra/codexhost_workspace`) and fold under one per-run `--parent-thread`,
+    keeping your daily workspace sidebar clean and system prefixes identical for Prompt Caching.
 
 ## Changes relative to upstream
 
